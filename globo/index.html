@@ -59,6 +59,19 @@
   #proof code { color:#cfd6e4; word-break:break-all; font-size:16px; }
   #proof .ok { color:#57d38c; }
   #msg { position:absolute; inset:0; display:grid; place-items:center; color:#8d97ab; pointer-events:none; }
+  #win { left:50%; top:50%; transform:translate(-50%,-50%); padding:22px 30px; text-align:center; display:none;
+         border-color:#f0c75a; box-shadow:8px 8px 0 #05070d, 0 0 0 4px #6e4f1c; z-index:5; max-width:92vw; }
+  #win.show { display:block; animation:popc .45s steps(5); }
+  @keyframes popc { 0% { transform:translate(-50%,-50%) scale(1.35); } 100% { transform:translate(-50%,-50%) scale(1); } }
+  #win h2 { margin:0 0 12px; font:22px/1.4 "Press Start 2P",monospace; color:#f0c75a; text-shadow:3px 3px 0 #05070d; }
+  #win ul { list-style:none; margin:0 0 14px; padding:0; font-size:26px; }
+  #win li b { color:#fff1b0; }
+  #srv { font-size:16px; margin-top:6px; } #srv.on { color:#57d38c; } #srv.off { color:#ee5544; }
+  #toast { left:50%; bottom:96px; transform:translateX(-50%); padding:8px 14px; display:none; color:#ee5544; z-index:6; }
+  #toast.show { display:block; }
+  /* embutido no hub do host: só a cena 3D */
+  body.embed #head, body.embed #board, body.embed #proof, body.embed #controls,
+  body.embed #last, body.embed #win, body.embed #toast { display:none !important; }
   kbd { border:1px solid #2b3556; padding:0 4px; font-size:16px; }
   @media (max-width:760px) {
     #head, #proof { display:none; }
@@ -97,10 +110,19 @@
   <div id="grid"></div>
 </div>
 
+<div id="win" class="panel" role="alert">
+  <h2>BINGO!</h2>
+  <div>Cartela cheia</div>
+  <ul id="winList"></ul>
+  <button id="btnWinOk" class="primary">Continuar</button>
+</div>
+<div id="toast" class="panel"></div>
+
 <div id="proof" class="panel">
   <div>Compromisso do sorteio (SHA-256 da ordem + sal), publicado antes da 1ª bola:</div>
   <code id="commit">…</code>
   <div id="reveal"></div>
+  <div id="srv" class="off">Modo local (sem servidor)</div>
 </div>
 
 <div id="controls" class="panel">
@@ -536,11 +558,89 @@ const $ = id => document.getElementById(id);
 const btnDraw = $('btnDraw'), btnAuto = $('btnAuto');
 function setPhase(p) { phase = p; phaseT = 0; }
 
-function startDraw() {
-  if (busy || drawIndex >= 75) return;
-  busy = true; btnDraw.disabled = true;
-  active = balls.find(b => b.n === order[drawIndex]);
+// ---------------------------------------------------------------------------
+// Servidor (opcional). Aberto com ?key=<chave de admin>, o globo pede cada bola
+// ao servidor, que é a autoridade do sorteio, e avisa quando ela foi mostrada;
+// os celulares recebem a bola nessa hora. Sem chave ou sem servidor, sorteia
+// localmente como antes.
+// ---------------------------------------------------------------------------
+const KEY = new URLSearchParams(location.search).get('key');
+// Embutido no hub (?embed=1): esconde a interface própria e conversa com a página
+// que o contém por postMessage (mesma origem), conforme o contrato v2, seção 5.
+const EMBED = new URLSearchParams(location.search).get('embed') === '1' && parent !== window;
+if (EMBED) document.body.classList.add('embed');
+function notify(msg) { if (EMBED) parent.postMessage(msg, location.origin); }
+addEventListener('message', e => {
+  if (!EMBED || e.origin !== location.origin || e.source !== parent || !e.data) return;
+  const m = e.data;
+  if (m.tipo === 'sortear') startDraw();
+  else if (m.tipo === 'auto') { auto = !!m.ligado; btnAuto.classList.toggle('on', auto); autoTimer = 1.4; }
+  else if (m.tipo === 'som') { initAudio(); soundOn = !!m.ligado; if (ac && ac.state === 'suspended') ac.resume(); }
+});
+const server = { on: false, jogoId: null, pendingReset: null };
+let finished = false;
+const shownWinners = new Set();
+async function api(method, rota, body) {
+  const r = await fetch(rota, { method, headers: { 'Content-Type': 'application/json', 'X-Admin-Key': KEY || '' },
+    body: body ? JSON.stringify(body) : undefined });
+  const d = r.status === 204 ? null : await r.json().catch(() => null);
+  if (!r.ok) throw new Error(d?.erro || `Erro ${r.status}`);
+  return d;
+}
+function toast(msg) {
+  notify({ tipo: 'erro', mensagem: msg });
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 4000);
+}
+function setServerStatus(text, ok) { const e = $('srv'); e.textContent = text; e.className = ok ? 'on' : 'off'; }
+function showWinners(list) {
+  const novos = (list || []).filter(v => !shownWinners.has(v.cartelaId));
+  if (!novos.length) return;
+  novos.forEach(v => shownWinners.add(v.cartelaId));
+  $('winList').innerHTML = novos.map(v => `<li><b>${v.dono.replace(/[<>&]/g, '')}</b> · cartela ${v.cartelaId} · bola ${v.numero}</li>`).join('');
+  $('win').classList.remove('show'); void $('win').offsetWidth; $('win').classList.add('show');
+  auto = false; btnAuto.classList.remove('on');
+  if (soundOn && ac) [0, 0.35, 0.7].forEach(d => setTimeout(chime, d * 1000));
+}
+$('btnWinOk').onclick = () => $('win').classList.remove('show');
+function finishGame(revelado) {
+  finished = true; btnDraw.disabled = true; auto = false; btnAuto.classList.remove('on');
+  if (revelado) showReveal(revelado);
+}
+function requestReset(state) {           // novo jogo vindo do servidor: aplica quando o globo estiver livre
+  if (state.jogoId === server.jogoId) return;
+  if (busy) { server.pendingReset = state; return; }
+  newGame(state);
+}
+async function connectServer() {
+  if (!KEY) return null;
+  try {
+    const st = await api('GET', '/api/admin/estado');
+    server.on = true;
+    const es = new EventSource('/api/eventos');
+    es.onopen = () => setServerStatus('Servidor: ao vivo', true);
+    es.onerror = () => setServerStatus('Servidor: reconectando…', false);
+    es.addEventListener('vencedor', e => showWinners(JSON.parse(e.data).vencedores));
+    es.addEventListener('novo-jogo', e => requestReset(JSON.parse(e.data)));
+    es.addEventListener('encerrado', e => { const d = JSON.parse(e.data); if (d.jogoId === server.jogoId) finishGame(d.revelado); });
+    setServerStatus('Servidor: ao vivo', true);
+    return st;
+  } catch (e) {
+    setServerStatus('Sem servidor: modo local', false); toast('Servidor indisponível (' + e.message + '). Sorteando localmente.');
+    return null;
+  }
+}
+
+async function startDraw() {
+  if (busy || finished || drawIndex >= 75) return;
+  busy = true; btnDraw.disabled = true; notify({ tipo: 'ocupado', ocupado: true });
+  let numero, indice;
+  if (server.on) {
+    try { ({ numero, indice } = await api('POST', '/api/sorteio/proxima')); }
+    catch (e) { toast(e.message); busy = false; notify({ tipo: 'ocupado', ocupado: false }); btnDraw.disabled = finished; auto = false; btnAuto.classList.remove('on'); return; }
+  } else { numero = order[drawIndex]; indice = drawIndex + 1; }
   drawIndex++;
+  active = balls.find(b => b.n === numero); active.indice = indice;
   startSpin(); setPhase('spin');
 }
 function onSpinStopped() { setPhase('settle'); }
@@ -592,6 +692,9 @@ function direct(dt) {
       presentTo.copy(controls.target).addScaledVector(toCam, 3.4).add(new THREE.Vector3(0, 0.15, 0));
       dummy.position.copy(presentTo); dummy.lookAt(camera.position); qTo.copy(dummy.quaternion);
       setPhase('present'); announce(active.n); chime();
+      notify({ tipo: 'bola', numero: active.n, indice: active.indice });
+      if (server.on) api('POST', '/api/sorteio/mostrada', { indice: active.indice })
+        .then(r => showWinners(r.vencedores)).catch(e => toast('Servidor: ' + e.message));
     }
   } else if (phase === 'present') {
     const k = ease(Math.min(1, phaseT / 0.7));
@@ -612,8 +715,10 @@ function direct(dt) {
     active.mesh.scale.setScalar(3.1 - 2.1 * k);
     if (k >= 1) {
       blip(0.1, 200, 0.05);
-      active = null; busy = false; btnDraw.disabled = drawIndex >= 75; setPhase('idle');
-      if (drawIndex >= 75) { reveal(); auto = false; btnAuto.classList.remove('on'); }
+      active = null; busy = false; setPhase('idle'); notify({ tipo: 'ocupado', ocupado: false });
+      if (drawIndex >= 75) finishGame(server.on ? null : { sal: salt, ordem: order });
+      btnDraw.disabled = finished || drawIndex >= 75;
+      if (server.pendingReset) { const st = server.pendingReset; server.pendingReset = null; newGame(st); }
       autoTimer = 0;
     }
   }
@@ -642,30 +747,55 @@ function announce(n) {
   const last = $('last'); last.classList.add('show');
   last.classList.remove('pop'); void last.offsetWidth; last.classList.add('pop');   // reinicia a animação
 }
-async function reveal() {
-  const again = await sha256(salt + ':' + order.join(','));
-  const ok = again === $('commit').textContent && drawn.join(',') === order.join(',');
-  $('reveal').innerHTML = `Sal revelado: <code>${salt}</code><br>` +
+async function showReveal({ sal, ordem }) {
+  const again = await sha256(sal + ':' + ordem.join(','));
+  const ok = again === $('commit').textContent && drawn.join(',') === ordem.slice(0, drawn.length).join(',');
+  $('reveal').innerHTML = `Sal revelado: <code>${sal}</code><br>` +
     (ok ? '<span class="ok">✓ a ordem sorteada confere com o compromisso</span>' : '✗ não confere');
 }
+function placeDrawn(n) {                  // bola que já saiu antes (recarregou a página): direto no furo
+  const b = balls.find(x => x.n === n);
+  if (b.body) { world.removeRigidBody(b.body); b.body = null; }
+  b.inCage = false;
+  const to = holePos(n); b.mesh.position.copy(to);
+  dummy.position.copy(to); dummy.lookAt(camera.position); b.mesh.quaternion.copy(dummy.quaternion);
+  announce(n);
+}
 
-async function newGame() {
+async function newGame(state) {
   if (busy) return;
   for (const b of balls) { if (b.body) world.removeRigidBody(b.body); scene.remove(b.mesh); }
-  balls = []; drawn = []; drawIndex = 0;
+  balls = []; drawn = []; drawIndex = 0; finished = false; shownWinners.clear();
   spawnBalls(); buildBoard();
-  order = shuffledNumbers();
-  salt = hex(crypto.getRandomValues(new Uint8Array(16)));
-  $('commit').textContent = await sha256(salt + ':' + order.join(','));
-  $('reveal').textContent = ''; $('last').classList.remove('show');
+  $('reveal').textContent = ''; $('last').classList.remove('show'); $('win').classList.remove('show');
   $('count').textContent = '0 de 75'; $('boardCount').textContent = '0/75';
-  btnDraw.disabled = false;
+  if (server.on) {
+    const st = state && state.sorteadas ? state : await api('GET', '/api/admin/estado');
+    server.jogoId = st.jogoId;
+    $('commit').textContent = st.compromisso;
+    for (const n of st.sorteadas) placeDrawn(n);
+    drawIndex = st.sorteadas.length;
+    st.vencedores.forEach(v => shownWinners.add(v.cartelaId));   // vencedores antigos não reaparecem
+    if (st.status === 'encerrado' || drawIndex >= 75) finishGame(st.revelado);
+  } else {
+    order = shuffledNumbers();
+    salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+    $('commit').textContent = await sha256(salt + ':' + order.join(','));
+  }
+  btnDraw.disabled = finished;
+}
+async function onNewClick() {
+  if (busy) return;
+  if (!server.on) return newGame();
+  if (!confirm('Começar um novo jogo no servidor? As cartelas continuam valendo.')) return;
+  try { requestReset(await api('POST', '/api/admin/novo-jogo', { manterCartelas: true })); }
+  catch (e) { toast(e.message); }
 }
 
 btnDraw.onclick = () => { if (!ac) { initAudio(); soundOn = true; $('btnSound').textContent = 'Som: ligado'; $('btnSound').classList.add('on'); } startDraw(); };
 btnAuto.onclick = () => { auto = !auto; btnAuto.classList.toggle('on', auto); autoTimer = 1.4; };
 $('btnSound').onclick = e => { initAudio(); soundOn = !soundOn; e.target.textContent = 'Som: ' + (soundOn ? 'ligado' : 'desligado'); e.target.classList.toggle('on', soundOn); };
-$('btnNew').onclick = newGame;
+$('btnNew').onclick = onNewClick;
 $('toggleBoard').onclick = () => $('board').classList.toggle('hidden');
 addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); btnDraw.click(); } });
 addEventListener('resize', () => {
@@ -675,7 +805,7 @@ addEventListener('resize', () => {
 // ---------------------------------------------------------------------------
 // Laço principal: física em passo fixo, render a cada quadro
 // ---------------------------------------------------------------------------
-await newGame();
+await newGame(await connectServer());
 $('msg').remove();
 let acc = 0, last = performance.now();
 const perf = { physMs: 0, steps: 0, frames: 0 };
@@ -698,6 +828,7 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+notify({ tipo: 'pronto', servidor: server.on });
 
 // Gancho para testes automatizados
 window.__bingo = {

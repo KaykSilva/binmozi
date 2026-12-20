@@ -1,0 +1,7 @@
+{
+  "type": "module",
+  "scripts": {
+    "start": "node server/server.mjs",
+    "test": "node --test server/test"
+  }
+}

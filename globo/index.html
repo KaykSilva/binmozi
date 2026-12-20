@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Globo de Bingo — protótipo</title>
+<style>
+  :root { --bg:#0c111d; --panel:rgba(14,20,34,.78); --line:rgba(255,255,255,.09); --text:#e9edf5; --muted:#8d97ab;
+          --B:#2f7be6; --I:#e0443a; --N:#9a52e0; --G:#2fb062; --O:#f08a24; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+              font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  canvas { display:block; }
+  .panel { position:absolute; background:var(--panel); border:1px solid var(--line); border-radius:14px;
+           backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); }
+  #head { top:16px; left:16px; padding:12px 16px; max-width:320px; }
+  #head h1 { margin:0; font-size:17px; letter-spacing:.02em; }
+  #head p { margin:4px 0 0; color:var(--muted); font-size:12.5px; }
+  #last { top:16px; left:50%; transform:translateX(-50%); padding:8px 18px; display:flex; align-items:center; gap:12px;
+          opacity:0; transition:opacity .3s; }
+  #last.show { opacity:1; }
+  #last .ball { width:54px; height:54px; border-radius:50%; display:grid; place-items:center; font-weight:800; font-size:20px;
+                color:#111; position:relative; box-shadow:inset -6px -8px 14px rgba(0,0,0,.35), inset 4px 5px 10px rgba(255,255,255,.35); }
+  #last .ball span { background:#fff; border-radius:50%; width:36px; height:36px; display:grid; place-items:center; line-height:1; }
+  #last .meta { font-size:12px; color:var(--muted); }
+  #last .meta b { display:block; color:var(--text); font-size:22px; }
+  #board { top:16px; right:16px; padding:12px; width:230px; }
+  #board h2 { margin:0 0 8px; font-size:13px; color:var(--muted); font-weight:600; display:flex; justify-content:space-between; }
+  #grid { display:grid; grid-template-columns:repeat(5,1fr); gap:3px; }
+  #grid .h { text-align:center; font-weight:800; font-size:13px; padding:2px 0 4px; }
+  #grid .c { text-align:center; font-size:11.5px; padding:3px 0; border-radius:5px; color:#5d6678; background:rgba(255,255,255,.03);
+             font-variant-numeric:tabular-nums; transition:background .3s,color .3s; }
+  #grid .c.on { color:#fff; font-weight:700; }
+  #grid .c.newest { outline:2px solid #fff; }
+  #controls { bottom:18px; left:50%; transform:translateX(-50%); padding:10px; display:flex; gap:8px; align-items:center; }
+  button { font:inherit; color:var(--text); background:rgba(255,255,255,.07); border:1px solid var(--line); border-radius:10px;
+           padding:9px 14px; cursor:pointer; white-space:nowrap; }
+  button:hover { background:rgba(255,255,255,.13); }
+  button:disabled { opacity:.45; cursor:default; }
+  button.primary { background:linear-gradient(180deg,#f2c14e,#d89b1d); color:#1b1302; border:0; font-weight:800; padding:11px 26px; }
+  button.on { background:rgba(242,193,78,.22); border-color:rgba(242,193,78,.6); }
+  #proof { bottom:18px; left:16px; padding:10px 12px; max-width:300px; font-size:11.5px; color:var(--muted); }
+  #proof code { color:#cfd6e4; word-break:break-all; font-size:10.5px; }
+  #proof .ok { color:#57d38c; font-weight:700; }
+  #msg { position:absolute; inset:0; display:grid; place-items:center; color:var(--muted); font-size:14px; pointer-events:none; }
+  kbd { border:1px solid var(--line); border-radius:4px; padding:0 4px; font-size:11px; }
+  @media (max-width:760px) {
+    #head { display:none; }
+    #board { top:auto; bottom:142px; right:8px; left:8px; width:auto; padding:8px; }
+    #board.hidden { display:none; }
+    #grid { grid-template-columns:repeat(15,1fr); grid-auto-flow:row; }
+    #grid .h { display:none; }
+    #grid .c { font-size:9.5px; padding:2px 0; }
+    #proof { display:none; }
+    #controls { left:8px; right:8px; transform:none; justify-content:center; bottom:10px; flex-wrap:wrap; }
+  }
+  @media (min-width:761px) { #toggleBoard { display:none; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/",
+  "rapier": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs"
+} }
+</script>
+</head>
+<body>
+<div id="msg">Carregando o globo…</div>
+
+<div id="head" class="panel">
+  <h1>Globo de Bingo · protótipo</h1>
+  <p>75 bolas com física real dentro de uma gaiola giratória. O número é sorteado antes (RNG criptográfico) e o globo entrega exatamente essa bola. Arraste para girar a câmera · <kbd>Espaço</kbd> sorteia.</p>
+</div>
+
+<div id="last" class="panel">
+  <div class="ball" id="lastBall"><span id="lastNum">–</span></div>
+  <div class="meta">Última bola<b id="lastLabel">–</b><span id="count">0 de 75</span></div>
+</div>
+
+<div id="board" class="panel">
+  <h2><span>Painel</span><span id="boardCount">0/75</span></h2>
+  <div id="grid"></div>
+</div>
+
+<div id="proof" class="panel">
+  <div>Compromisso do sorteio (SHA-256 da ordem + sal), publicado antes da 1ª bola:</div>
+  <code id="commit">…</code>
+  <div id="reveal"></div>
+</div>
+
+<div id="controls" class="panel">
+  <button id="btnDraw" class="primary" disabled>Sortear</button>
+  <button id="btnAuto">Automático</button>
+  <button id="btnSound">Som: desligado</button>
+  <button id="btnNew">Nova partida</button>
+  <button id="toggleBoard">Painel</button>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import RAPIER from 'rapier';
+
+// ---------------------------------------------------------------------------
+// Sorteio: no produto real isto roda no SERVIDOR. Aqui fica no cliente só para
+// demonstrar: ordem por Fisher–Yates com RNG criptográfico sem viés de módulo,
+// e um compromisso SHA-256 publicado antes da primeira bola (commit-reveal).
+// ---------------------------------------------------------------------------
+function randInt(n) {
+  const lim = Math.floor(0x100000000 / n) * n, a = new Uint32Array(1);
+  do crypto.getRandomValues(a); while (a[0] >= lim);
+  return a[0] % n;
+}
+function shuffledNumbers() {
+  const v = Array.from({ length: 75 }, (_, i) => i + 1);
+  for (let i = v.length - 1; i > 0; i--) { const j = randInt(i + 1); [v[i], v[j]] = [v[j], v[i]]; }
+  return v;
+}
+const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+async function sha256(text) {
+  if (!crypto.subtle) return 'indisponível (abra via http://localhost)';
+  return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+}
+
+const LETTERS = ['B', 'I', 'N', 'G', 'O'];
+const COLORS = ['#2f7be6', '#e0443a', '#9a52e0', '#2fb062', '#f08a24'];
+const col = n => Math.floor((n - 1) / 15);
+
+// ---------------------------------------------------------------------------
+// Cena
+// ---------------------------------------------------------------------------
+const R = 1.5;            // raio interno da gaiola
+const BR = 0.15;          // raio da bola
+const C = new THREE.Vector3(0, 1.9, 0); // centro da gaiola (eixo de giro = Z)
+const STEP = 1 / 120;
+const OMEGA_IDLE = 0.45, OMEGA_MIX = 2.6;
+const mobile = matchMedia('(max-width:760px)').matches;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = !mobile;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0c111d);
+scene.fog = new THREE.Fog(0x0c111d, 12, 26);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.55;
+
+const camera = new THREE.PerspectiveCamera(mobile ? 52 : 40, innerWidth / innerHeight, 0.1, 60);
+camera.position.set(mobile ? 1.6 : 1.4, mobile ? 4.2 : 3.3, mobile ? 11.2 : 7.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+if (mobile) controls.target.set(0.55, 0.55, 0.4); else controls.target.set(0.5, 1.2, 0.4);
+controls.enableDamping = true; controls.enablePan = false;
+controls.minDistance = 4; controls.maxDistance = 14; controls.maxPolarAngle = 1.48;
+
+scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x1a1208, 0.6));
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.2);
+sun.position.set(4, 8, 5); sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 1, far: 20 });
+scene.add(sun);
+const spot = new THREE.SpotLight(0xffd9a0, 30, 12, 0.5, 0.6);
+spot.position.set(-2, 6, 3); spot.target.position.copy(C); scene.add(spot, spot.target);
+
+// Mesa e base
+const table = new THREE.Mesh(new THREE.CircleGeometry(10, 64),
+  new THREE.MeshStandardMaterial({ color: 0x173826, roughness: 0.95 }));
+table.rotation.x = -Math.PI / 2; table.receiveShadow = true; scene.add(table);
+const wood = new THREE.MeshStandardMaterial({ color: 0x5a3820, roughness: 0.55 });
+const brass = new THREE.MeshStandardMaterial({ color: 0xd2a84e, metalness: 0.92, roughness: 0.28 });
+const darkMetal = new THREE.MeshStandardMaterial({ color: 0x2a2d33, metalness: 0.8, roughness: 0.4 });
+const base = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.14, 4.1), wood);
+base.position.set(0, 0.07, 0); base.castShadow = base.receiveShadow = true; scene.add(base);
+
+function rod(a, b, r, mat) {
+  const d = new THREE.Vector3().subVectors(b, a), m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, d.length(), 12), mat);
+  m.position.copy(a).addScaledVector(d, 0.5);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+  m.castShadow = true; scene.add(m); return m;
+}
+// Cavaletes em A, um de cada lado do eixo
+for (const s of [-1, 1]) {
+  const z = s * (R + 0.38), top = new THREE.Vector3(0, C.y, z);
+  rod(new THREE.Vector3(-0.95, 0.14, z), top, 0.045, brass);
+  rod(new THREE.Vector3(0.95, 0.14, z), top, 0.045, brass);
+  rod(new THREE.Vector3(-0.6, 0.75, z), new THREE.Vector3(0.6, 0.75, z), 0.03, brass);
+}
+
+// Gaiola visual (gira junto com o corpo cinemático)
+const cage = new THREE.Group(); cage.position.copy(C); scene.add(cage);
+const wire = (radius, t = 0.014) => new THREE.TorusGeometry(radius, t, 6, 120);
+for (let i = 0; i < 12; i++) {           // meridianos (contêm o eixo Z)
+  const m = new THREE.Mesh(wire(R + 0.02), brass);
+  m.rotation.set(0, Math.PI / 2, 0); const g = new THREE.Group(); g.rotation.z = i * Math.PI / 12; g.add(m); cage.add(g);
+}
+for (const th of [0.38, 0.72, 1.1, Math.PI / 2, 2.04, 2.42, 2.76]) { // paralelos
+  const m = new THREE.Mesh(wire((R + 0.02) * Math.sin(th), th === Math.PI / 2 ? 0.03 : 0.014), brass);
+  m.position.z = (R + 0.02) * Math.cos(th); cage.add(m);
+}
+for (const s of [-1, 1]) {               // cubos dos polos + eixo + manivela
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.1, 24), brass);
+  hub.rotation.x = Math.PI / 2; hub.position.z = s * (R + 0.03); cage.add(hub);
+  const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.5, 12), darkMetal);
+  axle.rotation.x = Math.PI / 2; axle.position.z = s * (R + 0.3); cage.add(axle);
+}
+const crankArm = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.62, 0.06), brass);
+crankArm.position.set(0, 0.28, R + 0.58); cage.add(crankArm);
+const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.3, 16), wood);
+knob.rotation.x = Math.PI / 2; knob.position.set(0, 0.56, R + 0.72); cage.add(knob);
+cage.traverse(o => { if (o.isMesh) o.castShadow = true; });
+
+// Saída: ponto da parede onde a bola é capturada, e a rampa de vidro até a bandeja
+const EXIT = C.clone().add(new THREE.Vector3(Math.cos(0.6), Math.sin(0.6), 0).multiplyScalar(R * 0.98));
+const ramp = new THREE.CatmullRomCurve3([
+  EXIT,
+  C.clone().add(new THREE.Vector3(Math.cos(0.5), Math.sin(0.5), 0).multiplyScalar(R + 0.45)),
+  new THREE.Vector3(2.35, 2.05, 0.35),
+  new THREE.Vector3(2.4, 1.25, 1.0),
+  new THREE.Vector3(2.05, 0.72, 1.55),
+  new THREE.Vector3(1.45, 0.5, 1.75),
+], false, 'catmullrom', 0.4);
+const rampLen = ramp.getLength();
+const tube = new THREE.Mesh(new THREE.TubeGeometry(ramp, 120, BR + 0.05, 20, false),
+  new THREE.MeshPhysicalMaterial({ color: 0xcfe6ff, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.16,
+    side: THREE.DoubleSide, depthWrite: false }));
+scene.add(tube);
+const mouth = new THREE.Mesh(new THREE.TorusGeometry(BR + 0.07, 0.025, 8, 32), brass);
+mouth.position.copy(EXIT); mouth.lookAt(ramp.getPointAt(0.04)); scene.add(mouth);
+for (const u of [0.3, 0.55, 0.8]) {      // suportes da rampa
+  const p = ramp.getPointAt(u); rod(new THREE.Vector3(p.x, 0.14, p.z), p.clone().add(new THREE.Vector3(0, -BR - 0.05, 0)), 0.02, darkMetal);
+}
+const TRAY = ramp.getPointAt(1).clone();
+// Trilho das últimas bolas
+const RAIL_SLOTS = 7, RAIL_Y = 0.14 + BR + 0.02;
+const railSlot = k => new THREE.Vector3(1.05 - k * (BR * 2 + 0.08), RAIL_Y, 1.82);
+const rail = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.05, 0.26), wood);
+rail.position.set(railSlot(3).x, 0.165, 1.82); rail.castShadow = true; scene.add(rail);
+for (const dz of [-0.13, 0.13]) {
+  const lip = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.08, 0.025), brass);
+  lip.position.set(railSlot(3).x, 0.21, 1.82 + dz); scene.add(lip);
+}
+
+// Texturas das bolas: faixa colorida, disco branco com o número (frente e verso)
+function ballTexture(n) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = COLORS[col(n)]; g.fillRect(0, 0, 512, 256);
+  for (const cx of [128, 384]) {
+    g.fillStyle = '#fff'; g.beginPath(); g.ellipse(cx, 128, 60, 62, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#111'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = 'bold 22px system-ui,sans-serif'; g.fillText(LETTERS[col(n)], cx, 92);
+    g.font = 'bold 58px system-ui,sans-serif'; g.fillText(String(n), cx, 136);
+    if (n === 6 || n === 9) g.fillRect(cx - 14, 170, 28, 4);
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+}
+const ballGeo = new THREE.SphereGeometry(BR, 32, 20);
+const ballMats = Array.from({ length: 75 }, (_, i) => new THREE.MeshPhysicalMaterial({
+  map: ballTexture(i + 1), roughness: 0.22, clearcoat: 1, clearcoatRoughness: 0.08 }));
+
+// ---------------------------------------------------------------------------
+// Física (Rapier): 75 bolas dinâmicas numa casca cinemática de placas convexas
+// ---------------------------------------------------------------------------
+document.getElementById('msg').textContent = 'Carregando a física…';
+await RAPIER.init();
+const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+world.timestep = STEP;
+
+const cageBody = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(C.x, C.y, C.z));
+{
+  const T = 0.14, NT = 10, NP = 22, m4 = new THREE.Matrix4(), q = new THREE.Quaternion();
+  for (let i = 0; i < NT; i++) {
+    const th = (i + 0.5) * Math.PI / NT, st = Math.sin(th), ct = Math.cos(th);
+    for (let j = 0; j < NP; j++) {
+      const ph = (j + (i % 2) * 0.5) * 2 * Math.PI / NP, sp = Math.sin(ph), cp = Math.cos(ph);
+      const n = new THREE.Vector3(st * cp, st * sp, ct);
+      const eTh = new THREE.Vector3(ct * cp, ct * sp, -st), ePh = new THREE.Vector3(-sp, cp, 0);
+      q.setFromRotationMatrix(m4.makeBasis(eTh, ePh, n));
+      const hTh = R * Math.PI / NT / 2 * 1.3, hPh = Math.max(0.06, R * st * Math.PI / NP * 1.3);
+      const p = n.multiplyScalar(R + T / 2);
+      world.createCollider(RAPIER.ColliderDesc.cuboid(hTh, hPh, T / 2).setTranslation(p.x, p.y, p.z)
+        .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }).setFriction(0.7).setRestitution(0.3), cageBody);
+    }
+  }
+  for (const s of [-1, 1]) world.createCollider(RAPIER.ColliderDesc.cuboid(R * 0.42, R * 0.42, T / 2)
+    .setTranslation(0, 0, s * (R + T / 2)).setFriction(0.7), cageBody);
+}
+
+let balls = [];            // { n, body, mesh, inCage }
+function spawnBalls() {
+  const pts = [], s = BR * 2 + 0.04;
+  for (let x = -R; x <= R; x += s) for (let y = -R; y <= R; y += s) for (let z = -R; z <= R; z += s)
+    if (Math.hypot(x, y, z) < R - BR - 0.08) pts.push(new THREE.Vector3(x, y, z));
+  pts.sort((a, b) => a.y - b.y);   // começa empilhado no fundo
+  for (let n = 1; n <= 75; n++) {
+    const p = pts[n - 1].clone().add(new THREE.Vector3((Math.random() - .5) * .02, 0, (Math.random() - .5) * .02)).add(C);
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(p.x, p.y, p.z)
+      .setCcdEnabled(true).setLinearDamping(0.05).setAngularDamping(0.25)
+      .setRotation(new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6))));
+    world.createCollider(RAPIER.ColliderDesc.ball(BR).setRestitution(0.5).setFriction(0.35).setDensity(1), body);
+    const mesh = new THREE.Mesh(ballGeo, ballMats[n - 1]); mesh.castShadow = true; scene.add(mesh);
+    balls.push({ n, body, mesh, inCage: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Som sintetizado (Web Audio): chocalho das bolas, rolagem na rampa, toque final
+// ---------------------------------------------------------------------------
+let ac = null, noise = null, rollGain = null, soundOn = false;
+function initAudio() {
+  if (ac) return;
+  ac = new AudioContext();
+  noise = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+  const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const src = ac.createBufferSource(); src.buffer = noise; src.loop = true;
+  const lp = ac.createBiquadFilter(); lp.type = 'bandpass'; lp.frequency.value = 700; lp.Q.value = 0.8;
+  rollGain = ac.createGain(); rollGain.gain.value = 0;
+  src.connect(lp).connect(rollGain).connect(ac.destination); src.start();
+}
+function click(gain, freq, dur = 0.045) {
+  if (!soundOn || !ac) return;
+  const t = ac.currentTime, s = ac.createBufferSource(); s.buffer = noise;
+  const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 7;
+  const g = ac.createGain(); g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+  s.connect(f).connect(g).connect(ac.destination); s.start(t, Math.random() * 0.9, dur + 0.01);
+}
+function chime() {
+  if (!soundOn || !ac) return;
+  const t = ac.currentTime;
+  for (const [fr, delay] of [[880, 0], [1320, 0.09]]) {
+    const o = ac.createOscillator(), g = ac.createGain(); o.type = 'sine'; o.frequency.value = fr;
+    g.gain.setValueAtTime(0, t + delay); g.gain.linearRampToValueAtTime(0.12, t + delay + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + delay + 0.7);
+    o.connect(g).connect(ac.destination); o.start(t + delay); o.stop(t + delay + 0.75);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Encenação do sorteio
+// ---------------------------------------------------------------------------
+let cageAngle = 0, omega = OMEGA_IDLE, omegaTarget = OMEGA_IDLE;
+let order = [], salt = '', drawIndex = 0, drawn = [];
+let phase = 'idle', phaseT = 0, active = null, busy = false, auto = false, autoTimer = 0;
+let capCurve = null, capT = 0, rampS = 0, rampV = 0;
+const presentFrom = new THREE.Vector3(), presentTo = new THREE.Vector3(), qFrom = new THREE.Quaternion(), qTo = new THREE.Quaternion();
+const railBalls = [];       // mais nova em [0]
+const dummy = new THREE.Object3D();
+const ease = t => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+
+const $ = id => document.getElementById(id);
+const btnDraw = $('btnDraw'), btnAuto = $('btnAuto');
+
+function setPhase(p) { phase = p; phaseT = 0; }
+
+function startDraw() {
+  if (busy || drawIndex >= 75) return;
+  busy = true; btnDraw.disabled = true;
+  active = balls.find(b => b.n === order[drawIndex]);
+  drawIndex++;
+  omegaTarget = OMEGA_MIX;
+  setPhase('mix');
+}
+
+function beginCapture() {
+  const b = active.body, p = b.translation();
+  b.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+  const start = new THREE.Vector3(p.x, p.y, p.z);
+  const inner = C.clone().add(new THREE.Vector3(Math.cos(0.75), Math.sin(0.75), 0.15).multiplyScalar(R * 0.55));
+  capCurve = new THREE.CatmullRomCurve3([start, inner, EXIT.clone().lerp(C, 0.08), EXIT]);
+  capT = 0; omegaTarget = OMEGA_IDLE * 1.6;
+  setPhase('capture');
+}
+
+function physicsStep() {
+  omega += (omegaTarget - omega) * Math.min(1, STEP * 1.6);
+  cageAngle += omega * STEP;
+  cageBody.setNextKinematicRotation({ x: 0, y: 0, z: Math.sin(cageAngle / 2), w: Math.cos(cageAngle / 2) });
+  if (phase === 'capture') {
+    capT = Math.min(1, capT + STEP / 1.05);
+    const p = capCurve.getPointAt(ease(capT));
+    active.body.setNextKinematicTranslation(p);
+    if (capT >= 1) {
+      world.removeRigidBody(active.body); active.body = null; active.inCage = false;
+      rampS = 0; rampV = 0.4; omegaTarget = OMEGA_IDLE; setPhase('ramp');
+      click(0.35, 900, 0.06);
+    }
+  }
+  world.step();
+  // chocalho proporcional à velocidade de giro
+  if (soundOn && Math.random() < 0.03 + omega * 0.12) click((0.015 + Math.random() * 0.06) * (0.35 + omega / OMEGA_MIX), 1800 + Math.random() * 3800);
+}
+
+const up = new THREE.Vector3(0, 1, 0), axis = new THREE.Vector3(), dq = new THREE.Quaternion();
+function direct(dt) {
+  phaseT += dt;
+  if (phase === 'mix' && phaseT > 2.5) beginCapture();
+  else if (phase === 'ramp') {
+    rampV = Math.min(rampV + 4.2 * dt, 3.0);
+    const ds = rampV * dt; rampS = Math.min(rampLen, rampS + ds);
+    const u = rampS / rampLen, p = ramp.getPointAt(u), tan = ramp.getTangentAt(u);
+    active.mesh.position.copy(p).add(new THREE.Vector3(0, -0.05, 0));
+    axis.crossVectors(up, tan).normalize();
+    active.mesh.quaternion.premultiply(dq.setFromAxisAngle(axis, ds / BR));
+    if (rollGain) rollGain.gain.value = soundOn ? 0.05 * rampV : 0;
+    if (u >= 1) {
+      if (rollGain) rollGain.gain.value = 0;
+      click(0.5, 650, 0.08); setTimeout(() => click(0.25, 700, 0.06), 110);
+      presentFrom.copy(active.mesh.position); qFrom.copy(active.mesh.quaternion);
+      const toCam = new THREE.Vector3().subVectors(camera.position, controls.target).normalize();
+      presentTo.copy(controls.target).addScaledVector(toCam, 2.6).add(new THREE.Vector3(0, 0.15, 0));
+      dummy.position.copy(presentTo); dummy.lookAt(camera.position); qTo.copy(dummy.quaternion);
+      setPhase('settle');
+    }
+  } else if (phase === 'settle') {      // pequeno quique na bandeja
+    active.mesh.position.y = presentFrom.y + Math.abs(Math.sin(phaseT * 18)) * 0.05 * Math.max(0, 1 - phaseT / 0.35);
+    if (phaseT > 0.4) { setPhase('present'); announce(active.n); chime(); }
+  } else if (phase === 'present') {
+    const k = ease(Math.min(1, phaseT / 0.7));
+    active.mesh.position.lerpVectors(presentFrom, presentTo, k);
+    active.mesh.position.y += Math.sin(k * Math.PI) * 0.4;
+    active.mesh.quaternion.slerpQuaternions(qFrom, qTo, k);
+    active.mesh.scale.setScalar(1 + k * 0.6);
+    if (phaseT > 2.3) {
+      for (const rb of railBalls) rb.from = rb.mesh.position.clone();
+      railBalls.unshift({ mesh: active.mesh, from: active.mesh.position.clone(), qf: active.mesh.quaternion.clone(), sf: active.mesh.scale.x });
+      setPhase('toRail');
+    }
+  } else if (phase === 'toRail') {
+    const k = ease(Math.min(1, phaseT / 0.7));
+    railBalls.forEach((rb, i) => {
+      const to = i < RAIL_SLOTS ? railSlot(i) : railSlot(i).add(new THREE.Vector3(0, -0.6, 0));
+      rb.mesh.position.lerpVectors(rb.from, to, k);
+      if (i === 0) {
+        rb.mesh.position.y += Math.sin(k * Math.PI) * 0.5;
+        dummy.position.copy(to); dummy.lookAt(to.x, to.y + 0.25, to.z + 3);
+        rb.mesh.quaternion.slerpQuaternions(rb.qf, dummy.quaternion, k);
+        rb.mesh.scale.setScalar(rb.sf + (1 - rb.sf) * k);
+      }
+    });
+    if (k >= 1) {
+      while (railBalls.length > RAIL_SLOTS) scene.remove(railBalls.pop().mesh);
+      active = null; busy = false; btnDraw.disabled = drawIndex >= 75; setPhase('idle');
+      if (drawIndex >= 75) { reveal(); auto = false; btnAuto.classList.remove('on'); }
+      autoTimer = 0;
+    }
+  }
+  if (auto && !busy) { autoTimer += dt; if (autoTimer > 1.4) startDraw(); }
+}
+
+// ---------------------------------------------------------------------------
+// HUD
+// ---------------------------------------------------------------------------
+const grid = $('grid');
+if (mobile) $('board').classList.add('hidden');
+function buildBoard() {
+  grid.innerHTML = '';
+  LETTERS.forEach((L, i) => { const h = document.createElement('div'); h.className = 'h'; h.textContent = L; h.style.color = COLORS[i]; grid.appendChild(h); });
+  const narrow = matchMedia('(max-width:760px)').matches;
+  const cells = narrow ? Array.from({ length: 75 }, (_, i) => i + 1)
+                       : Array.from({ length: 75 }, (_, i) => (i % 5) * 15 + Math.floor(i / 5) + 1);
+  for (const n of cells) { const c = document.createElement('div'); c.className = 'c'; c.id = 'c' + n; c.textContent = n; grid.appendChild(c); }
+}
+function announce(n) {
+  drawn.push(n);
+  document.querySelectorAll('#grid .newest').forEach(e => e.classList.remove('newest'));
+  const cell = $('c' + n); cell.classList.add('on', 'newest'); cell.style.background = COLORS[col(n)];
+  $('lastBall').style.background = COLORS[col(n)]; $('lastNum').textContent = n;
+  $('lastLabel').textContent = LETTERS[col(n)] + ' ' + n;
+  $('count').textContent = drawn.length + ' de 75'; $('boardCount').textContent = drawn.length + '/75';
+  $('last').classList.add('show');
+}
+async function reveal() {
+  const again = await sha256(salt + ':' + order.join(','));
+  const ok = again === $('commit').textContent && drawn.join(',') === order.join(',');
+  $('reveal').innerHTML = `Sal revelado: <code>${salt}</code><br>` +
+    (ok ? '<span class="ok">✓ a ordem sorteada confere com o compromisso</span>' : '✗ não confere');
+}
+
+async function newGame() {
+  if (busy) return;
+  for (const b of balls) { if (b.body) world.removeRigidBody(b.body); scene.remove(b.mesh); b.mesh.scale.setScalar(1); }
+  railBalls.length = 0; balls = []; drawn = []; drawIndex = 0;
+  spawnBalls(); buildBoard();
+  order = shuffledNumbers();
+  salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+  $('commit').textContent = await sha256(salt + ':' + order.join(','));
+  $('reveal').textContent = ''; $('last').classList.remove('show');
+  $('count').textContent = '0 de 75'; $('boardCount').textContent = '0/75';
+  btnDraw.disabled = false;
+}
+
+btnDraw.onclick = () => { if (!ac) { initAudio(); soundOn = true; $('btnSound').textContent = 'Som: ligado'; $('btnSound').classList.add('on'); } startDraw(); };
+btnAuto.onclick = () => { auto = !auto; btnAuto.classList.toggle('on', auto); autoTimer = 1.4; };
+$('btnSound').onclick = e => { initAudio(); soundOn = !soundOn; e.target.textContent = 'Som: ' + (soundOn ? 'ligado' : 'desligado'); e.target.classList.toggle('on', soundOn); if (!soundOn && rollGain) rollGain.gain.value = 0; };
+$('btnNew').onclick = newGame;
+$('toggleBoard').onclick = () => $('board').classList.toggle('hidden');
+addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); btnDraw.click(); } });
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------------------------------------------------------------------------
+// Laço principal: física em passo fixo, render a cada quadro
+// ---------------------------------------------------------------------------
+await newGame();
+$('msg').remove();
+let acc = 0, last = performance.now();
+const perf = { physMs: 0, steps: 0, frames: 0 };
+const zAxis = new THREE.Vector3(0, 0, 1);
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  acc += dt; let n = 0;
+  const t0 = performance.now();
+  while (acc >= STEP && n < 4) { physicsStep(); acc -= STEP; n++; }
+  perf.physMs += performance.now() - t0; perf.steps += n; perf.frames++;
+  if (n === 4) acc = 0;
+  direct(dt);
+  cage.quaternion.setFromAxisAngle(zAxis, cageAngle);
+  for (const b of balls) if (b.body) {
+    const p = b.body.translation(), r = b.body.rotation();
+    b.mesh.position.set(p.x, p.y, p.z); b.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+  }
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// Gancho para testes automatizados
+window.__bingo = {
+  get phase() { return phase; }, get drawn() { return drawn.slice(); }, get order() { return order.slice(); },
+  escaped() { return balls.filter(b => b.body && b.body.translation && new THREE.Vector3().copy(b.body.translation()).distanceTo(C) > R + 0.05).length; },
+  inCage() { return balls.filter(b => b.inCage).length; },
+  draw: startDraw,
+  perf: () => ({ msPerStep: perf.physMs / Math.max(1, perf.steps), frames: perf.frames }),
+};
+</script>
+</body>
+</html>
